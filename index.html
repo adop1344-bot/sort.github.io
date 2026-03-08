@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>🚀 SORT ULTRA</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;font-family:system-ui,sans-serif}
+body{background:#0a0a0f;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px}
+.app{max-width:1000px;width:100%;background:#1a1a2a;border-radius:30px;padding:20px;box-shadow:0 20px 40px #000}
+.top{display:flex;justify-content:space-between;margin-bottom:20px;padding:0 10px}
+h1{font-size:28px;background:linear-gradient(135deg,#fff,#a0f);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.sound{width:12px;height:12px;background:#f40;border-radius:50%;box-shadow:0 0 20px #f40;animation:pulse 1.5s infinite}
+@keyframes pulse{50%{opacity:.5;transform:scale(1.2)}}
+canvas{width:100%;height:360px;background:#080614;border-radius:24px;display:block;margin-bottom:20px}
+.panel{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:center}
+button{padding:8px 16px;border:none;border-radius:40px;background:#2a2a3a;color:#fff;font-size:14px;font-weight:600;cursor:pointer;border:1px solid #404060}
+button.active{background:linear-gradient(135deg,#6a5acd,#4169e1);box-shadow:0 0 20px #6a5acd}
+button.primary{background:linear-gradient(135deg,#ff8c00,#ff4500)}
+input[type=range]{width:120px;height:6px;background:linear-gradient(90deg,#9370db,#4a90e2);border-radius:10px}
+input[type=number]{width:60px;padding:6px;border-radius:20px;background:#2a2a3a;color:#fff;border:1px solid #404060;text-align:center;font-weight:600}
+select{padding:8px 12px;border-radius:40px;background:#2a2a3a;color:#fff;border:1px solid #404060;font-weight:600}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:center;margin-top:15px}
+</style>
+</head>
+<body>
+<div class="app">
+<div class="top"><h1>⚡ SORT ULTRA</h1><div class="sound" id="indicator"></div></div>
+<canvas id="c" width="900" height="360"></canvas>
+<div class="panel">
+    <span style="color:#aaa">📊</span>
+    <input type="range" id="siz" min="5" max="120" value="30">
+    <input type="number" id="numInput" min="5" max="120" value="30">
+    <span style="color:#aaa">⚡</span>
+    <input type="range" id="spd" min="0.25" max="10" value="1" step="0.25">
+    <span style="color:#aaa" id="speedVal">1.0x</span>
+    <button id="shuf">🔄</button>
+    <button class="primary" id="start">✨</button>
+    <button id="pause">⏸️</button>
+    <select id="algoSel">
+        <option value="bubble">🫧 Bubble</option>
+        <option value="quick" selected>⚡ Quick</option>
+        <option value="merge">🔄 Merge</option>
+        <option value="heap">📊 Heap</option>
+        <option value="selection">🔍 Selection</option>
+        <option value="insertion">📌 Insertion</option>
+    </select>
+</div>
+<div class="row">
+    <button id="reset">↺ Reset</button>
+    <button id="reverse">🔄 Reverse</button>
+    <button id="almost">📈 Almost</button>
+</div>
+</div>
+<script>
+// ==================== ОПТИМИЗИРОВАННАЯ ВЕРСИЯ ====================
+// - Улучшена производительность при большом количестве палочек (до 120)
+// - Звук оптимизирован: проигрывается не чаще чем раз в 15мс, только для свапов
+// - Упрощена отрисовка при n>50 (отключаются тени)
+// ==================================================================
+let c=document.getElementById('c'),ctx=c.getContext('2d'),w=c.width,h=c.height;
+let a=[],n=30,sp=1,sorting=0,paused=0,gen=null,active=[],swapped=[],sorted=[],moving=[],prog={};
+let audio=new (window.AudioContext||window.webkitAudioContext)();
+let ind=document.getElementById('indicator');
+let siz=document.getElementById('siz'),num=document.getElementById('numInput'),spd=document.getElementById('spd'),sv=document.getElementById('speedVal');
+let lastSound=0; // для throttle звука
+
+// Оптимизированный звук: только свапы, не чаще 15мс
+const play=(v,swap)=>{
+    if(!swap) return; // играем только при обмене
+    let now=Date.now();
+    if(now-lastSound<15) return; // слишком часто
+    lastSound=now;
+    try{
+        if(audio.state==='suspended') audio.resume();
+        let o=audio.createOscillator(),g=audio.createGain();
+        o.type='sine';
+        o.frequency.value=200+(v/400)*400;
+        g.gain.setValueAtTime(0.08,audio.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.01,audio.currentTime+0.08);
+        o.connect(g).connect(audio.destination);
+        o.start();o.stop(audio.currentTime+0.08);
+        ind.style.background='#f40';ind.style.boxShadow='0 0 20px #f40';
+        setTimeout(()=>ind.style.boxShadow='0 0 15px #f40',80);
+    }catch(e){}
+};
+
+const upd=()=>{sv.innerText=sp.toFixed(1)+'x'; num.value=n; siz.value=n;};
+const rand=()=>a=Array.from({length:n},()=>Math.random()*320+40);
+const reset=()=>{a=rand();active=swapped=sorted=moving=[];prog={};draw();};
+
+// Рисование закруглённого прямоугольника (верх скруглён)
+const roundTop=(x,y,w,h,r)=>{
+    ctx.beginPath();
+    ctx.moveTo(x+r, y);
+    ctx.lineTo(x+w-r, y);
+    ctx.quadraticCurveTo(x+w, y, x+w, y+r);
+    ctx.lineTo(x+w, y+h);
+    ctx.lineTo(x, y+h);
+    ctx.lineTo(x, y+r);
+    ctx.quadraticCurveTo(x, y, x+r, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+};
+
+// Отрисовка с оптимизацией: при n>50 убираем тени и блики
+const draw=()=>{
+    ctx.clearRect(0,0,w,h);
+    ctx.fillStyle='#080614';ctx.fillRect(0,0,w,h);
+    let bw=w/a.length-2;
+    let simple=n>50; // упрощённый режим для больших массивов
+    a.forEach((v,i)=>{
+        let x=i*(bw+2)+1, y=h-v-20, lift=0;
+        if(active.includes(i)) lift=6;
+        if(moving.includes(i)&&prog[i]!==undefined){
+            lift+=Math.sin(prog[i]*Math.PI)*10;
+            prog[i]+=0.1*sp;
+            if(prog[i]>=1){moving=moving.filter(j=>j!==i);delete prog[i];}
+        }
+        let col;
+        if(sorted.includes(i)) col='#32cd32';
+        else if(swapped.includes(i)){col='#ff4500'; if(!simple){ctx.shadowBlur=25;ctx.shadowColor='#ff4500';}}
+        else if(active.includes(i)){col='#ffd700'; if(!simple){ctx.shadowBlur=20;ctx.shadowColor='#ffd700';}}
+        else col=`hsl(${260+(v/400)*60},80%,65%)`;
+        
+        if(!simple){
+            ctx.shadowBlur=12;ctx.shadowColor=col;ctx.shadowOffsetY=2;
+        }else{
+            ctx.shadowBlur=0;
+        }
+        ctx.fillStyle=col;ctx.strokeStyle='rgba(255,255,255,0.2)';ctx.lineWidth=1;
+        roundTop(x, y-lift, bw, v, bw/2);
+        
+        if(!simple){
+            ctx.shadowBlur=15;ctx.fillStyle='rgba(255,255,255,0.3)';
+            ctx.fillRect(x, y-lift, bw, 3);
+            ctx.shadowBlur=0;ctx.fillStyle='rgba(255,255,255,0.2)';
+            ctx.fillRect(x, y-lift, bw, 2);
+        }
+    });
+    ctx.shadowBlur=0;
+};
+
+// ========== СОРТИРОВКИ ==========
+function* bubble(){
+    for(let i=0;i<a.length-1;i++) for(let j=0;j<a.length-i-1;j++){
+        active=[j,j+1];
+        if(a[j]>a[j+1]){
+            [a[j],a[j+1]]=[a[j+1],a[j]];
+            moving=[j,j+1];prog[j]=0;prog[j+1]=0;
+            swapped=[j,j+1];play(a[j],1);play(a[j+1],1);yield;
+        }else yield;
+        swapped=[];
+    }
+    sorted=Array.from({length:a.length},(_,i)=>i);sorting=0;start.disabled=0;
+}
+
+function* quick(l=0,h=a.length-1){
+    if(l<h){let p=yield*part(l,h);yield*quick(l,p-1);yield*quick(p+1,h);}
+    else if(l>=0&&l<a.length)sorted.push(l);
+    if(l===0&&h===a.length-1){sorting=0;start.disabled=0;}
+}
+function* part(l,h){
+    let p=a[h],i=l-1;active=[h];
+    for(let j=l;j<h;j++){
+        active=[j,h];
+        if(a[j]<p){
+            i++;[a[i],a[j]]=[a[j],a[i]];
+            moving=[i,j];prog[i]=0;prog[j]=0;
+            swapped=[i,j];play(a[i],1);play(a[j],1);yield;
+        }else yield;
+    }
+    [a[i+1],a[h]]=[a[h],a[i+1]];
+    moving=[i+1,h];prog[i+1]=0;prog[h]=0;
+    swapped=[i+1,h];play(a[i+1],1);play(a[h],1);yield;
+    swapped=[];return i+1;
+}
+
+function* merge(l=0,r=a.length-1){
+    if(l<r){let m=(l+r)>>1;yield*merge(l,m);yield*merge(m+1,r);yield*mergeM(l,m,r);}
+    else sorted.push(l);
+    if(l===0&&r===a.length-1){sorting=0;start.disabled=0;}
+}
+function* mergeM(l,m,r){
+    let L=a.slice(l,m+1),R=a.slice(m+1,r+1),i=0,j=0,k=l;
+    while(i<L.length&&j<R.length){
+        active=[l+i,m+1+j];
+        if(L[i]<=R[j]){a[k]=L[i];moving=[k];prog[k]=0;play(a[k],1);swapped=[k];i++;}
+        else{a[k]=R[j];moving=[k];prog[k]=0;play(a[k],1);swapped=[k];j++;}
+        k++;yield;
+    }
+    while(i<L.length){a[k]=L[i];moving=[k];prog[k]=0;play(a[k],1);swapped=[k];i++;k++;yield;}
+    while(j<R.length){a[k]=R[j];moving=[k];prog[k]=0;play(a[k],1);swapped=[k];j++;k++;yield;}
+    swapped=[];
+}
+
+function* heap(){
+    for(let i=(a.length>>1)-1;i>=0;i--)yield*heapify(a.length,i);
+    for(let i=a.length-1;i>0;i--){
+        [a[0],a[i]]=[a[i],a[0]];
+        moving=[0,i];prog[0]=0;prog[i]=0;
+        swapped=[0,i];play(a[0],1);play(a[i],1);sorted.push(i);yield;
+        yield*heapify(i,0);
+    }
+    sorted.push(0);sorting=0;start.disabled=0;
+}
+function* heapify(n,i){
+    let l=i*2+1,r=i*2+2,lg=i;active=[i];
+    if(l<n){active.push(l);if(a[l]>a[lg])lg=l;}
+    if(r<n){active.push(r);if(a[r]>a[lg])lg=r;}
+    if(lg!==i){
+        [a[i],a[lg]]=[a[lg],a[i]];
+        moving=[i,lg];prog[i]=0;prog[lg]=0;
+        swapped=[i,lg];play(a[i],1);play(a[lg],1);yield;
+        swapped=[];yield*heapify(n,lg);
+    }else yield;
+}
+
+function* selection(){
+    for(let i=0;i<a.length-1;i++){
+        let min=i;active=[i];
+        for(let j=i+1;j<a.length;j++){
+            active=[min,j];
+            if(a[j]<a[min])min=j;
+            yield;
+        }
+        if(min!==i){
+            [a[i],a[min]]=[a[min],a[i]];
+            moving=[i,min];prog[i]=0;prog[min]=0;
+            swapped=[i,min];play(a[i],1);play(a[min],1);yield;
+        }
+        sorted.push(i);
+    }
+    sorted.push(a.length-1);sorting=0;start.disabled=0;
+}
+
+function* insertion(){
+    for(let i=1;i<a.length;i++){
+        let k=a[i],j=i-1;active=[i];
+        while(j>=0&&a[j]>k){
+            active=[j,j+1];
+            a[j+1]=a[j];
+            moving=[j+1];prog[j+1]=0;play(a[j+1],1);swapped=[j+1];yield;
+            j--;
+        }
+        a[j+1]=k;
+        moving=[j+1];prog[j+1]=0;play(k,1);swapped=[j+1];yield;
+        swapped=[];
+    }
+    sorted=Array.from({length:a.length},(_,i)=>i);sorting=0;start.disabled=0;
+}
+
+// === УПРАВЛЕНИЕ ===
+siz.oninput=e=>{n=+e.target.value;num.value=n;reset();upd();};
+num.oninput=e=>{let v=+e.target.value;if(v<5)v=5;if(v>120)v=120;n=v;siz.value=n;reset();upd();};
+spd.oninput=e=>{sp=+e.target.value;upd();};
+document.getElementById('shuf').onclick=()=>{if(sorting){sorting=0;start.disabled=0;}reset();};
+let start=document.getElementById('start'),pause=document.getElementById('pause'),algoSel=document.getElementById('algoSel');
+start.onclick=()=>{
+    if(sorting)return;
+    sorting=1;start.disabled=1;paused=0;pause.innerText='⏸️';
+    active=swapped=sorted=moving=[];prog={};
+    let alg=algoSel.value;
+    if(alg==='bubble')gen=bubble();
+    else if(alg==='quick')gen=quick();
+    else if(alg==='merge')gen=merge();
+    else if(alg==='heap')gen=heap();
+    else if(alg==='selection')gen=selection();
+    else gen=insertion();
+    (function step(){
+        if(!sorting)return;
+        if(!paused)for(let i=0;i<Math.max(1,Math.floor(sp));i++)if(gen?.next().done){sorting=0;start.disabled=0;break;}
+        draw();requestAnimationFrame(step);
+    })();
+};
+pause.onclick=()=>{if(!sorting)return;paused=!paused;pause.innerText=paused?'▶️':'⏸️';};
+document.getElementById('reset').onclick=()=>{if(sorting){sorting=0;start.disabled=0;}reset();};
+document.getElementById('reverse').onclick=()=>{if(sorting){sorting=0;start.disabled=0;}a.sort((x,y)=>y-x);draw();};
+document.getElementById('almost').onclick=()=>{
+    if(sorting){sorting=0;start.disabled=0;}
+    a.sort((x,y)=>x-y);
+    for(let i=0;i<3;i++){let x=Math.random()*n|0,y=Math.random()*n|0;[a[x],a[y]]=[a[y],a[x]];}
+    draw();
+};
+document.addEventListener('click',()=>audio.resume(),{once:1});
+reset();upd();
+</script>
+</body>
+</html>
+я потис
+
